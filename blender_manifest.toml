@@ -1,0 +1,13 @@
+schema_version = "1.0.0"
+id = "tower_unite_rig_fitter"
+version = "1.0.0"
+name = "Tower Unite Rig Fitter"
+tagline = "Fit characters to the Tower Unite Workshop v3 rig and export DAE"
+maintainer = "UncleSkeleton"
+website = "https://github.com/UncleSkeleton/TowerUniteRigFitter"
+type = "add-on"
+tags = ["Rigging", "Import-Export"]
+blender_version_min = "5.0.0"
+license = ["SPDX:GPL-3.0-or-later"]
+[permissions]
+files = "Load the Workshop rig and export DAE models and packed textures"
