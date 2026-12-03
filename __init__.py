@@ -1,4 +1,4 @@
-bl_info = {"name": "Tower Unite Rig Fitter", "author": "UncleSkeleton", "version": (1, 0, 0),
+bl_info = {"name": "Tower Unite Rig Fitter", "author": "UncleSkeleton", "version": (1, 1, 0),
            "blender": (5, 0, 0), "location": "View3D > Sidebar > Tower Unite",
            "description": "Fit a rigged character to the Tower Unite Workshop v3 rig, and export DAE.", "doc_url": "https://github.com/UncleSkeleton/TowerUniteRigFitter",
            "category": "Rigging"}
@@ -21,15 +21,16 @@ from mathutils import Matrix, Vector
 SDK = "TowerUnite_WorkshopRig_v3.blend"
 BUNDLED_RIG = Path(__file__).resolve().parent / "WorkshopRigv3_Release" / SDK
 ALIASES = {"root": ["HumanoidRootPart"], "pelvis": ["LowerTorso", "Hips"],
-           "spine_03": ["UpperTorso", "UpperChest", "Chest"], "spine_01": ["Spine"],
-           "spine_02": ["Spine1"], "neck_01": ["Neck"]}
+           "spine_03": ["UpperTorso", "UpperChest", "Spine3"], "spine_01": ["Spine"],
+           "spine_02": ["Chest", "Spine2", "Spine1"], "neck_01": ["Neck"]}
+SDK_NAMES = ('root', 'pelvis', 'thigh_r', 'calf_r', 'foot_r', 'ball_r', 'spine_01', 'spine_02', 'spine_03', 'clavicle_r', 'upperarm_r', 'lowerarm_r', 'hand_r', 'index_01_r', 'index_02_r', 'index_03_r', 'middle_01_r', 'middle_02_r', 'middle_03_r', 'ring_01_r', 'ring_02_r', 'ring_03_r', 'pinky_01_r', 'pinky_02_r', 'pinky_03_r', 'thumb_01_r', 'thumb_02_r', 'thumb_03_r', 'gun_r', 'clavicle_l', 'upperarm_l', 'lowerarm_l', 'hand_l', 'index_01_l', 'index_02_l', 'index_03_l', 'middle_01_l', 'middle_02_l', 'middle_03_l', 'ring_01_l', 'ring_02_l', 'ring_03_l', 'pinky_01_l', 'pinky_02_l', 'pinky_03_l', 'thumb_01_l', 'thumb_02_l', 'thumb_03_l', 'gun_l', 'neck_01', 'head', 'thigh_l', 'calf_l', 'foot_l', 'ball_l', 'ik_knee_r', 'ik_knee_l', 'ik_elbow_r', 'ik_elbow_l', 'ik_foot_root', 'ik_foot_r', 'ik_foot_l')
 NEXT = {}
 for side, word in (("l", "Left"), ("r", "Right")):
-    for tu, synonyms in {"thigh": ["UpperLeg", "UpLeg"], "calf": ["LowerLeg", "Leg", "Shin"],
-                         "foot": ["Foot"], "ball": ["ToeBase", "Toe"], "clavicle": ["Shoulder"],
-                         "upperarm": ["UpperArm", "Arm"], "lowerarm": ["LowerArm", "ForeArm"],
-                         "hand": ["Hand"]}.items():
-        ALIASES[tu + "_" + side] = [word + n for n in synonyms] + [n + side for n in synonyms]
+    for tu, synonyms in {"thigh": ["UpperLeg", "UpLeg"], "calf": ["LowerLeg", "Knee", "Shin"],
+                         "foot": ["Foot", "Ankle"], "ball": ["ToeBase", "Toe", "Toes"], "clavicle": ["Shoulder"],
+                         "upperarm": ["UpperArm", "Arm"], "lowerarm": ["LowerArm", "ForeArm", "ArmLower", "Elbow"],
+                         "hand": ["Hand", "Wrist"]}.items():
+        ALIASES[tu + "_" + side] = [word + n for n in synonyms] + [n + side for n in synonyms] + [n + word for n in synonyms]
     for chain in (("upperarm", "lowerarm", "hand"), ("thigh", "calf", "foot")):
         for a, b in zip(chain, chain[1:]):
             NEXT[a + "_" + side] = b + "_" + side
@@ -38,37 +39,131 @@ def norm(name):
     name = re.sub(r"(?<=_)0+(?=\d)", "", name.lower().split(":")[-1])
     return re.sub("[^a-z0-9]", "", name)
 
+FINGER_NAMES = {"thumb":"thumb", "index":"index", "fore":"index", "pointer":"index",
+                "middle":"middle", "ring":"ring", "pinky":"pinky", "pinkie":"pinky",
+                "little":"pinky", "small":"pinky"}
+
+def finger_key(name):
+    raw = name.rsplit(":",1)[-1].lower()
+    raw = re.sub(r"^(?:def[-_]|mixamorig[0-9]*[_-]?)", "", raw)
+    duplicate = re.search(r"(?<=[lr])\.(00[12])$", raw)
+    if duplicate:
+        raw = raw[:duplicate.start()]
+    key = re.sub("[^a-z0-9]", "", raw)
+    for side, word in (("l","left"),("r","right")):
+        for marker in (word,side):
+            bodies = []
+            if key.startswith(marker):
+                bodies.append(key[len(marker):])
+            if key.endswith(marker):
+                bodies.append(key[:-len(marker)])
+            mid = re.fullmatch(r"(.+?)"+marker+r"(0*[123])", key)
+            if mid:
+                bodies.append(mid[1]+mid[2])
+            for body in bodies:
+                match = re.fullmatch(r"(?:hand)?(?:finger|f)?([a-z]+?)(?:finger)?(0*[123]|proximal|intermediate|distal)?",body)
+                if not match or match[1] not in FINGER_NAMES:
+                    continue
+                number = match[2]
+                if duplicate and number:
+                    continue
+                if duplicate:
+                    segment = int(duplicate[1])+1
+                elif number and number.isdigit():
+                    segment = int(number)
+                else:
+                    segment = {None:1,"proximal":1,"intermediate":2,"distal":3}[number]
+                return norm(f"{FINGER_NAMES[match[1]]}_{segment:02d}_{side}")
+    return None
+
 def arm(self, obj):
     return obj.type == 'ARMATURE'
 
 def refresh(self, ctx):
     s = self
     s.rows.clear()
-    if not s.source or not s.target or s.source == s.target:
+    if not s.source:
         return
-    names = {norm(b.name): b.name for b in s.source.data.bones}
-    for bone in s.target.data.bones:
-        if "twist" in bone.name.lower():
-            continue
+    targets = [b.name for b in s.target.data.bones if "twist" not in b.name.lower()] if s.target else SDK_NAMES
+    names = defaultdict(list)
+    for bone in s.source.data.bones:
+        key = finger_key(bone.name) or norm(bone.name)
+        if key in ("leftleg","rightleg"):
+            word = key[:-3]
+            parent = norm(bone.parent.name) if bone.parent else ""
+            lower = any(p.startswith("mixamorig") for p in bone.name.lower().split(":")[:-1])
+            lower = lower or parent in (word+"upleg",word+"upperleg","thigh"+word[0])
+            key = ("calf" if lower else "thigh")+word[0]
+        if key in ("spine","spine1","spine2","spine3") and any(
+                p.startswith("mixamorig") for p in bone.name.lower().split(":")[:-1]):
+            level = {"spine":1,"spine1":2,"spine2":2,"spine3":3}[key]
+            key = f"spine{level}"
+        names[key].append(bone.name)
+    used = set()
+    for target in targets:
         row = s.rows.add()
-        row.name = bone.name
-        for alias in [bone.name] + ALIASES.get(bone.name, []):
-            if norm(alias) in names:
-                row.source = names[norm(alias)]
+        row.name = target
+        for alias in [target,*ALIASES.get(target, [])]:
+            candidates = names[norm(alias)]
+            if target in candidates:
+                candidates = [target]
+            if len(candidates)==1 and candidates[0] not in used:
+                row.source = candidates[0]
+                used.add(row.source)
                 break
+
+def find_character(ctx,s):
+    candidates = [o for o in ctx.scene.objects if o.type == 'ARMATURE'
+                  and o not in (s.target,s.result) and linked_meshes(ctx.scene,o)]
+    active = ctx.active_object
+    if active in candidates:
+        return active
+    for rig in candidates:
+        if active in linked_meshes(ctx.scene,rig):
+            return rig
+    return candidates[0] if len(candidates)==1 else None
+
+def repair_saved_neck(s):
+    neck = s.rows.get("neck_01")
+    if neck is None or not s.source:
+        return
+    for row in s.rows:
+        if row.name.startswith("spine_") and norm(row.source) in ("neck","neck1"):
+            if not neck.source and row.source in s.source.data.bones:
+                neck.source = row.source
+            row.source = ""
+
+def open_manual(s,ctx):
+    if s.show_pairs and not s.source:
+        s.source = find_character(ctx,s)
+    elif s.show_pairs and not len(s.rows):
+        refresh(s,ctx)
+    if s.show_pairs:
+        repair_saved_neck(s)
+
+def frame_rig(ctx):
+    if not ctx.screen:
+        return
+    area = ctx.area if ctx.area and ctx.area.type == 'VIEW_3D' else next(
+        (a for a in ctx.screen.areas if a.type == 'VIEW_3D'), None)
+    if area:
+        region = next(r for r in area.regions if r.type == 'WINDOW')
+        with ctx.temp_override(area=area, region=region):
+            if bpy.ops.view3d.view_selected.poll():
+                bpy.ops.view3d.view_selected(use_all_regions=False)
 
 class TU_Row(bpy.types.PropertyGroup):
     source: StringProperty()
 
 class TU_Settings(bpy.types.PropertyGroup):
     source: PointerProperty(type=bpy.types.Object, poll=arm, update=refresh)
-    target: PointerProperty(type=bpy.types.Object, poll=arm, update=refresh)
+    target: PointerProperty(type=bpy.types.Object, poll=arm)
     result: PointerProperty(type=bpy.types.Object, poll=arm)
     rows: CollectionProperty(type=TU_Row)
     index: IntProperty()
     auto_twists: bpy.props.BoolProperty(name="Auto-weight twist bones", default=True,
         description="Split upper arm, forearm and calf weights using the Workshop SDK example")
-    show_pairs: bpy.props.BoolProperty(name="Edit bone pairs", default=False)
+    show_pairs: bpy.props.BoolProperty(name="Manual Fitting", default=False, update=open_manual)
 
 class TU_Remap(bpy.types.Operator):
     bl_idname = "tu.remap"
@@ -113,6 +208,7 @@ class TU_Load(bpy.types.Operator):
                 dst.objects = ["Armature"]
             obj = dst.objects[0]
             ctx.collection.objects.link(obj)
+            obj["tu_imported_template"] = True
             s.target = obj
             return {'FINISHED'}
         except Exception as exc:
@@ -435,21 +531,19 @@ class TU_Fit(bpy.types.Operator):
     def execute(self, ctx):
         s = ctx.scene.tu_fit
         col = None
+        template = None
         prev = ctx.active_object
         try:
             if ctx.mode != 'OBJECT' and ctx.active_object:
                 bpy.ops.object.mode_set(mode='OBJECT')
             if not s.source:
-                candidates = [o for o in ctx.scene.objects if o.type == 'ARMATURE'
-                              and o not in (s.target, s.result) and linked_meshes(ctx.scene, o)]
-                active = ctx.active_object
-                selected = active if active in candidates else next(
-                    (r for r in candidates if active in linked_meshes(ctx.scene,r)), None)
-                if selected is None and len(candidates) == 1:
-                    selected = candidates[0]
+                selected = find_character(ctx,s)
                 if selected is None:
-                    raise ValueError("Select your character mesh or set Character under Edit bone pairs")
+                    raise ValueError("Select your character mesh or set Character under Manual Fitting")
                 s.source = selected
+            if not len(s.rows):
+                refresh(s,ctx)
+            repair_saved_neck(s)
             if not s.target:
                 if not BUNDLED_RIG.is_file():
                     raise ValueError("Bundled rig missing. Reinstall the add-on or use Load Workshop Rig")
@@ -457,6 +551,8 @@ class TU_Fit(bpy.types.Operator):
             src, sdk = s.source, s.target
             if ctx.mode != 'OBJECT' or not src or not sdk or src == sdk:
                 raise ValueError("Choose two different armatures in Object Mode")
+            if sdk.get("tu_imported_template") and not sdk.children and not linked_meshes(ctx.scene, sdk):
+                template = sdk
             meshes = linked_meshes(ctx.scene, src)
             if not meshes:
                 raise ValueError("The source has no bound meshes")
@@ -469,19 +565,13 @@ class TU_Fit(bpy.types.Operator):
                 raise ValueError("Head alignment check failed")
             for obj in meshes:
                 fit_mesh(obj,col,src,sdk,rig,tables,pairs,s.auto_twists)
-            space = sdk.matrix_world.inverted() @ src.matrix_world
-            inv = space.inverted()
-            frames, src_points = {}, {}
-            for b in src.data.bones:
-                transform = inv @ tables[b.name] @ space
-                src_points[b.name] = transform @ b.head_local, transform @ b.tail_local
-                frames[b.name] = transform.to_3x3() @ b.matrix_local.to_3x3().col[2]
-            guide = copy_rig(ctx,col,src,"Source Rig - Fitted",src_points,frames)
-            guide.hide_set(True)
-            for obj in [src,sdk] + meshes:
+            for obj in [src] + meshes:
                 obj.hide_set(True)
             activate(ctx,rig)
             s.result = rig
+            ctx.scene.unit_settings.system = "METRIC"
+            ctx.scene.unit_settings.scale_length = 0.01
+            frame_rig(ctx)
             self.report({'INFO'}, f"Fitted {len(pairs)} pairs and {len(meshes)} meshes at {scale:.4g}Ã—")
             return {'FINISHED'}
         except Exception as exc:
@@ -496,6 +586,14 @@ class TU_Fit(bpy.types.Operator):
                 ctx.view_layer.objects.active = prev
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
+        finally:
+            if template is not None:
+                data = template.data
+                s.target = None
+                bpy.data.objects.remove(template, do_unlink=True)
+                if data.users == 0:
+                    bpy.data.armatures.remove(data)
+
 
 
 def el(parent, tag, value=None, **attrs):
@@ -742,14 +840,12 @@ class TU_Panel(bpy.types.Panel):
     def draw(self,ctx):
         layout = self.layout
         s = ctx.scene.tu_fit
-        layout.prop(s,"auto_twists")
         layout.operator("tu.fit",text="Fit Character",icon='ARMATURE_DATA')
+        layout.prop(s,"auto_twists")
         layout.prop(s,"show_pairs",toggle=True)
         if s.show_pairs:
             layout.prop(s,"source",text="Character")
-            layout.operator("tu.load_sdk")
-            layout.prop(s,"target",text="Workshop Rig")
-            if s.source and s.target:
+            if s.source:
                 layout.operator("tu.remap")
             if s.rows:
                 layout.template_list("TU_UL_pairs","",s,"rows",s,"index",rows=10)
