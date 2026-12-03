@@ -17,6 +17,26 @@ In Blender, go to Edit > Preferences > Add-ons
 Press the dropdown arrow in the top-right and "Install From Disk..."
 
 Select the .zip you downloaded.
+
+
+## Setup and Usage
+
+Found in the Blender N-panel sidebar.
+### One-Click Setup
+Rename your bones to match the Tower Unite bone names and then click "Fit Character"
+
+**OR**
+
+### Manual Setup
+While your armature is active selected, click "Edit bone pairs" then "Load Workshop Rig".
+Character and Workshop Rig fields *should* auto populate.
+You will see a list of bones, find and pair all the matching bones you can.
+Click "Fit Character".
+
+
+*Note: If you have unassigned bones, this plugin will match with what it is given. Additional bones (hair, eyes etc.) will be weighted automatically to work in Tower Unite.*
+
+
 ## Features
 
 - One-Click Setup
