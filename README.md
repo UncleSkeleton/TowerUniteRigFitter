@@ -10,28 +10,19 @@ Download latest .zip from [releases](https://github.com/UncleSkeleton/TowerUnite
 
 In Blender, go to Edit > Preferences > Add-ons
 
-Press the dropdown arrow in the top-right and "Install From Disk..."
+Press the drop-down arrow in the top-right and "Install From Disk..."
 
 Select the .zip you downloaded.
 
 ## Setup and Usage
 Found in the Blender N-panel sidebar.
 
-### One-Click Setup
-Click "Fit Character" while your rig is selected to auto-rig.
+### Instructions
+1. While your armature is active selected, click "Start Fitting".
+2. You will see a list of bone names, match as many as you can with yours.
+3. Click "Fit Character".
 
-*Note: Works best on armatures where bones have been renamed to match the TU rig.*
-
-**OR**
-
-### Manual Setup (Recommended)
-While your armature is active selected, click "Manual Fitting".
-
-You will see a list of bones, find and pair all the matching bones you can.
-
-Click "Fit Character".
-
-*Note: If you have unassigned bones, this plugin will work with what it is given and try to account for that. Extra bones (hair, eyes etc.) will be weighted automatically to a compatible parent.*
+*Note: If you have unassigned bones, this plugin will work with what it is given and try to account for that. Extra bones (hair, eyes etc.) will be weighted to parents to prevent issues in Tower Unite.*
 
 ![Manual Setup Demo](https://raw.githubusercontent.com/UncleSkeleton/TowerUniteRigFitter/refs/heads/main/Example/Demo_ManualFit.gif)
 

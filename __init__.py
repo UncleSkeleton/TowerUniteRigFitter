@@ -1,4 +1,4 @@
-bl_info = {"name": "Tower Unite Rig Fitter", "author": "UncleSkeleton", "version": (1, 1, 0),
+bl_info = {"name": "Tower Unite Rig Fitter", "author": "UncleSkeleton", "version": (1, 2, 1),
            "blender": (5, 0, 0), "location": "View3D > Sidebar > Tower Unite",
            "description": "Fit a rigged character to the Tower Unite Workshop v3 rig, and export DAE.", "doc_url": "https://github.com/UncleSkeleton/TowerUniteRigFitter",
            "category": "Rigging"}
@@ -79,14 +79,31 @@ def finger_key(name):
 def arm(self, obj):
     return obj.type == 'ARMATURE'
 
+SPINE_TARGETS = ("spine_01", "spine_02", "spine_03")
+
+def fittable(name):
+    return name != "root" and not name.startswith(("ik_", "gun_"))
+
+def spine_chain(bones, hips, end):
+    if not hips or not end or hips not in bones or end not in bones:
+        return None
+    chain = []
+    bone = bones[end].parent
+    while bone and bone.name != hips:
+        chain.append(bone.name)
+        bone = bone.parent
+    return chain[::-1] if bone else None
+
 def refresh(self, ctx):
     s = self
     s.rows.clear()
     if not s.source:
         return
+    bones = s.source.data.bones
     targets = [b.name for b in s.target.data.bones if "twist" not in b.name.lower()] if s.target else SDK_NAMES
+    targets = [t for t in targets if fittable(t)]
     names = defaultdict(list)
-    for bone in s.source.data.bones:
+    for bone in bones:
         key = finger_key(bone.name) or norm(bone.name)
         if key in ("leftleg","rightleg"):
             word = key[:-3]
@@ -100,17 +117,37 @@ def refresh(self, ctx):
             key = f"spine{level}"
         names[key].append(bone.name)
     used = set()
-    for target in targets:
-        row = s.rows.add()
-        row.name = target
+    picked = {}
+
+    def match(target):
         for alias in [target,*ALIASES.get(target, [])]:
             candidates = names[norm(alias)]
             if target in candidates:
                 candidates = [target]
             if len(candidates)==1 and candidates[0] not in used:
-                row.source = candidates[0]
-                used.add(row.source)
-                break
+                used.add(candidates[0])
+                picked[target] = candidates[0]
+                return
+
+    for target in targets:
+        if target not in SPINE_TARGETS:
+            match(target)
+    chain = spine_chain(bones, picked.get("pelvis"), picked.get("neck_01") or picked.get("head"))
+    if chain is None:
+        for target in SPINE_TARGETS:
+            if target in targets:
+                match(target)
+    else:
+        if "neck_01" not in picked and chain and "neck" in norm(chain[-1]):
+            picked["neck_01"] = chain.pop()
+        for target, name in zip(SPINE_TARGETS, [n for n in chain if n not in used]):
+            if target in targets:
+                picked[target] = name
+                used.add(name)
+    for target in targets:
+        row = s.rows.add()
+        row.name = target
+        row.source = picked.get(target, "")
 
 def find_character(ctx,s):
     candidates = [o for o in ctx.scene.objects if o.type == 'ARMATURE'
@@ -133,14 +170,6 @@ def repair_saved_neck(s):
                 neck.source = row.source
             row.source = ""
 
-def open_manual(s,ctx):
-    if s.show_pairs and not s.source:
-        s.source = find_character(ctx,s)
-    elif s.show_pairs and not len(s.rows):
-        refresh(s,ctx)
-    if s.show_pairs:
-        repair_saved_neck(s)
-
 def frame_rig(ctx):
     if not ctx.screen:
         return
@@ -161,9 +190,23 @@ class TU_Settings(bpy.types.PropertyGroup):
     result: PointerProperty(type=bpy.types.Object, poll=arm)
     rows: CollectionProperty(type=TU_Row)
     index: IntProperty()
-    auto_twists: bpy.props.BoolProperty(name="Auto-weight twist bones", default=True,
+    auto_twists: bpy.props.BoolProperty(name="Auto-Weight Twist", default=True,
         description="Split upper arm, forearm and calf weights using the Workshop SDK example")
-    show_pairs: bpy.props.BoolProperty(name="Manual Fitting", default=False, update=open_manual)
+    fitting: bpy.props.BoolProperty(default=False)
+
+class TU_Start(bpy.types.Operator):
+    bl_idname = "tu.start"
+    bl_label = "Start Fitting"
+    bl_options = {'REGISTER','UNDO'}
+
+    def execute(self, ctx):
+        s = ctx.scene.tu_fit
+        s.source = find_character(ctx,s) or s.source
+        refresh(s,ctx)
+        s.fitting = True
+        if not s.source:
+            self.report({'INFO'}, "Choose your character armature to autofill the bone list")
+        return {'FINISHED'}
 
 class TU_Remap(bpy.types.Operator):
     bl_idname = "tu.remap"
@@ -225,7 +268,7 @@ def linked_meshes(scene, rig):
 
 def geometry(s):
     src, tu = s.source, s.target
-    pairs = {r.name: r.source for r in s.rows if r.source}
+    pairs = {r.name: r.source for r in s.rows if r.source and fittable(r.name)}
     if "head" not in pairs:
         raise ValueError("Pair the SDK head bone first")
     if len(set(pairs.values())) != len(pairs) or any(n not in src.data.bones for n in pairs.values()):
@@ -237,9 +280,11 @@ def geometry(s):
     st = {b.name: space @ b.tail_local for b in bones}
     tb = tu.data.bones
     feet = [k for k in ("foot_l", "foot_r") if k in pairs]
+    drop = {}
     if feet:
-        a = sum(sh[pairs[k]].z for k in feet) / len(feet)
-        b = sum(tb[k].head_local.z for k in feet) / len(feet)
+        a = space.translation.z
+        drop = {k: max(sh[pairs[k]].z - a, 0.0) for k in feet}
+        b = tb["root"].head_local.z if "root" in tb else min(min(j.head_local.z, j.tail_local.z) for j in tb)
     else:
         a = min(v.z for v in list(sh.values()) + list(st.values()))
         b = min(min(j.head_local.z, j.tail_local.z) for j in tb)
@@ -255,7 +300,7 @@ def geometry(s):
         h = parent @ sh[n]
         key = rev.get(n, "")
         rot = Matrix.Identity(4)
-        if key and key not in {"root", "pelvis"} and not key.startswith(("foot_", "ball_", "toe_")):
+        if key and key != "pelvis" and not key.startswith(("foot_", "ball_", "toe_")):
             old = parent.to_3x3() @ (st[n] - sh[n])
             target = tb[key].tail_local - tb[key].head_local
             if old.length > 1e-7:
@@ -265,7 +310,7 @@ def geometry(s):
         trans[n] = Matrix.Translation(h) @ rot @ Matrix.Translation(-h) @ parent
         heads[n], tails[n] = h, trans[n] @ st[n]
     if feet:
-        floor = sum(heads[pairs[k]].z for k in feet) / len(feet)
+        floor = sum(heads[pairs[k]].z - scale*drop[k] for k in feet) / len(feet)
         reach = heads[pairs["head"]].z - floor
         if reach <= 1e-7:
             raise ValueError("Check head and foot pairs: fitted height is zero or inverted")
@@ -302,28 +347,37 @@ def geometry(s):
             h = heads[sn]
             if NEXT.get(n) in pairs:
                 length = (heads[pairs[NEXT[n]]] - h).length
-            elif n != "root":
+            else:
                 length = (tails[sn] - h).length
-            if n == "root":
-                h = bone.head_local.copy()
         fitted[n] = (h, h + direction * max(length, 1e-5))
     for bone in ordered(tu):
+        n = bone.name
         children = [c for c in bone.children if c.use_connect and c.name in pairs]
-        if children:
-            h, t = fitted[bone.name]
+        if children and not n.startswith("foot_"):
+            h, t = fitted[n]
             axis = (t-h).normalized()
             length = (fitted[children[0].name][0]-h).dot(axis)
             if length > 1e-5:
-                fitted[bone.name] = h, h + axis*length
-        if bone.use_connect and bone.parent:
-            h,t = fitted[bone.name]
+                fitted[n] = h, h + axis*length
+        if bone.use_connect and bone.parent and not n.startswith("ball_"):
+            h,t = fitted[n]
             joint = fitted[bone.parent.name][1]
-            fitted[bone.name] = joint, joint + (t-h)
+            fitted[n] = joint, joint + (t-h)
+        if n.startswith("foot_") and n in pairs:
+            h, t = fitted[n]
+            axis = (t-h).normalized()
+            toe = pairs.get("ball_" + n[5:])
+            goal = (heads[toe] if toe else tails[pairs[n]]).z
+            span = (goal-h.z)/axis.z if abs(axis.z) > 1e-3 else 0.0
+            if 0 < span <= 2*(t-h).length:
+                fitted[n] = h, h + axis*span
     chain = tb["head"]
     while chain.parent and chain.use_connect:
         chain = chain.parent
     delta = tb["head"].head_local - fitted["head"][0]
     for bone in [chain] + list(chain.children_recursive):
+        if bone.name == "root":
+            continue
         if bone != chain and bone.name in pairs and not bone.use_connect:
             continue
         if bone != chain:
@@ -472,7 +526,7 @@ def fit_mesh(obj, col, source, sdk, rig, tables, pairs, auto_twists=False):
     rev = {v:k for k,v in pairs.items()}
     owners = {}
     for b in ordered(source):
-        owners[b.name] = rev.get(b.name) or (owners[b.parent.name] if b.parent else None)
+        owners[b.name] = rev.get(b.name) or (owners[b.parent.name] if b.parent else ("root" if "root" in sdk.data.bones else None))
     local = sdk.matrix_world.inverted() @ world
     mats = {n: np.array(t @ local, dtype=float)[:3] for n,t in tables.items()}
     group_names = [g.name for g in obj.vertex_groups]
@@ -539,7 +593,7 @@ class TU_Fit(bpy.types.Operator):
             if not s.source:
                 selected = find_character(ctx,s)
                 if selected is None:
-                    raise ValueError("Select your character mesh or set Character under Manual Fitting")
+                    raise ValueError("Select your character or choose it in the Character field")
                 s.source = selected
             if not len(s.rows):
                 refresh(s,ctx)
@@ -572,7 +626,7 @@ class TU_Fit(bpy.types.Operator):
             ctx.scene.unit_settings.system = "METRIC"
             ctx.scene.unit_settings.scale_length = 0.01
             frame_rig(ctx)
-            self.report({'INFO'}, f"Fitted {len(pairs)} pairs and {len(meshes)} meshes at {scale:.4g}Ã—")
+            self.report({'INFO'}, f"Fitted {len(pairs)} pairs and {len(meshes)} meshes at {scale:.4g}×")
             return {'FINISHED'}
         except Exception as exc:
             if col:
@@ -840,21 +894,22 @@ class TU_Panel(bpy.types.Panel):
     def draw(self,ctx):
         layout = self.layout
         s = ctx.scene.tu_fit
-        layout.operator("tu.fit",text="Fit Character",icon='ARMATURE_DATA')
-        layout.prop(s,"auto_twists")
-        layout.prop(s,"show_pairs",toggle=True)
-        if s.show_pairs:
+        if s.fitting:
             layout.prop(s,"source",text="Character")
             if s.source:
                 layout.operator("tu.remap")
             if s.rows:
                 layout.template_list("TU_UL_pairs","",s,"rows",s,"index",rows=10)
+            layout.operator("tu.fit",text="Fit Character",icon='ARMATURE_DATA')
+            layout.prop(s,"auto_twists")
+        else:
+            layout.operator("tu.start",icon='ARMATURE_DATA')
         layout.separator()
         if s.result:
             layout.prop(s,"result",text="Fitted Rig")
         layout.operator("tu.export_dae")
 
-CLASSES = (TU_Row,TU_Settings,TU_Remap,TU_UL_pairs,TU_Load,TU_Fit,TU_Export,TU_Panel)
+CLASSES = (TU_Row,TU_Settings,TU_Start,TU_Remap,TU_UL_pairs,TU_Load,TU_Fit,TU_Export,TU_Panel)
 
 def register():
     for cls in CLASSES:
@@ -865,4 +920,3 @@ def unregister():
     del bpy.types.Scene.tu_fit
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)
-
